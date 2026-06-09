@@ -1,0 +1,25 @@
+{
+  "dependencies": {
+    "@gltf-transform/core": "^4.4.0",
+    "@gltf-transform/functions": "^4.4.0"
+  },
+  "name": "3dmesh",
+  "description": "",
+  "version": "1.0.0",
+  "main": "vto_merge.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DimathJayasinghe/3D_Clothing.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/DimathJayasinghe/3D_Clothing/issues"
+  },
+  "homepage": "https://github.com/DimathJayasinghe/3D_Clothing#readme",
+  "type": "module"
+}

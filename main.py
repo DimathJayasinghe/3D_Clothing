@@ -14,7 +14,7 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTa
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from dotenv import load_dotenv
-
+import database
 from database import init_db, create_model, update_model, get_model, get_all_models, delete_model
 from tripo_client import TripoClient, TripoError
 from mesh_optimizer import optimize_mesh
@@ -157,6 +157,159 @@ async def get_model_by_id(model_id: int):
     if not model:
         raise HTTPException(404, "Model not found")
     return model
+
+
+@app.get("/api/avatars")
+async def get_avatars():
+    """Get all avatars."""
+    avatars = await database.get_all_avatars()
+    return {"avatars": avatars}
+
+
+@app.get("/api/tryons")
+async def get_tryons():
+    """Get all VTO combinations."""
+    tryons = await database.get_all_tryons()
+    return {"tryons": tryons}
+
+
+from avatar_generator import generate_avatar, guess_measurements
+import subprocess
+
+@app.post("/api/avatar")
+async def create_avatar_endpoint(
+    background_tasks: BackgroundTasks,
+    height: float = Form(None),
+    weight: float = Form(None),
+    image: UploadFile = File(None)
+):
+    """Generate a custom avatar based on measurements (or guess from image)."""
+    if not height or not weight:
+        guesses = guess_measurements()
+        height = height or guesses["height"]
+        weight = weight or guesses["weight"]
+    
+    api_key = os.getenv("TRIPO3D_API_KEY")
+    avatar_id = str(uuid.uuid4())[:8]
+    
+    if image and image.size > 0:
+        # Save image
+        ext = image.filename.split(".")[-1] if "." in image.filename else "png"
+        image_filename = f"avatar_{avatar_id}.{ext}"
+        image_path = UPLOAD_DIR / image_filename
+        content = await image.read()
+        with open(image_path, "wb") as f:
+            f.write(content)
+            
+        db_id = await database.create_avatar(
+            name=f"Realistic Avatar (H:{height}cm)",
+            filepath="",
+            height=height,
+            weight=weight,
+            original_image=f"/static/uploads/{image_filename}"
+        )
+        
+        # update status to processing
+        await database.update_avatar(db_id, status='processing')
+        
+        background_tasks.add_task(_run_avatar_pipeline, db_id, str(image_path), api_key, avatar_id, height, weight)
+        return {"id": db_id, "status": "processing", "height": height, "weight": weight}
+    else:
+        # Procedural mannequin fallback
+        output_path = STATIC_DIR / "models" / f"avatar_{avatar_id}.glb"
+        generate_avatar(height, weight, str(output_path))
+        
+        db_id = await database.create_avatar(
+            name=f"Mannequin (H:{height}cm)",
+            filepath=f"/static/models/avatar_{avatar_id}.glb",
+            height=height,
+            weight=weight
+        )
+        return {"id": db_id, "status": "ready", "filepath": f"/static/models/avatar_{avatar_id}.glb", "height": height, "weight": weight}
+
+
+async def _run_avatar_pipeline(avatar_id: int, image_path: str, api_key: str, file_id: str, height: float, weight: float):
+    client = TripoClient(api_key=api_key)
+    raw_glb_path = STATIC_DIR / "models" / f"{file_id}_raw.glb"
+    final_glb_path = STATIC_DIR / "models" / f"avatar_{file_id}.glb"
+    
+    try:
+        # 1. Upload & Generate with Tripo
+        image_token = await client.upload_image(image_path)
+        await database.update_avatar(avatar_id, status='generating')
+        
+        # We prompt Tripo for a full body human standing straight.
+        task_id = await client.create_task(
+            image_token,
+            model_version="v2.0-20240919",
+            # Add a prompt to encourage standing realistic human
+            prompt="A realistic 3D model of a human standing straight, arms slightly down, full body."
+        )
+        await database.update_avatar(avatar_id, status='generating')
+        
+        task_data = await client.poll_task(task_id)
+        await client.download_model(task_data, str(raw_glb_path))
+        
+        await database.update_avatar(avatar_id, status='optimizing')
+        
+        # 2. Scale the generated human!
+        from avatar_generator import generate_avatar_from_mesh
+        scaled_glb_path = STATIC_DIR / "models" / f"scaled_{file_id}.glb"
+        generate_avatar_from_mesh(str(raw_glb_path), height, weight, str(scaled_glb_path))
+        
+        # 3. Optimize the avatar to remove internal fillings and reduce file size
+        from mesh_optimizer import optimize_mesh
+        optimize_mesh(str(scaled_glb_path), str(final_glb_path), target_faces=30000)
+        
+        # Clean up intermediate files
+        if os.path.exists(scaled_glb_path):
+            os.remove(scaled_glb_path)
+        
+        # 4. Complete
+        await database.update_avatar(avatar_id, status='ready', filepath=f"/static/models/avatar_{file_id}.glb")
+        logger.info(f"Avatar pipeline completed: {final_glb_path}")
+        
+    except Exception as e:
+        logger.error(f"Avatar Pipeline error for {avatar_id}: {e}")
+        await database.update_avatar(avatar_id, status=f"error: {str(e)}")
+
+
+@app.post("/api/tryon")
+async def create_tryon_endpoint(
+    avatar_id: int = Form(...),
+    model_id: int = Form(...)
+):
+    """Merge a 3D shirt onto a 3D avatar."""
+    avatar = await database.get_avatar(avatar_id)
+    model = await database.get_model(model_id)
+    
+    if not avatar or not model:
+        raise HTTPException(404, "Avatar or Model not found")
+        
+    avatar_path = "." + avatar["filepath"]
+    shirt_path = "." + model["filepath"]
+    
+    tryon_uid = str(uuid.uuid4())[:8]
+    output_path = STATIC_DIR / "models" / f"tryon_{tryon_uid}.glb"
+    
+    # Calculate scale/offset
+    zScale = avatar["height"] / 180.0
+    xyScale = ((avatar["weight"] / 75.0) / zScale) ** 0.5
+    # Move the shirt up to the torso height
+    zOffset = 1.0 * zScale
+    
+    try:
+        subprocess.run([
+            "node", "vto_merge.js", 
+            str(avatar_path), str(shirt_path), str(output_path),
+            str(xyScale), str(zScale), str(zOffset)
+        ], check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as e:
+        logger.error(f"VTO Merge failed: {e.stderr}")
+        raise HTTPException(500, f"VTO Merge failed: {e.stderr}")
+    
+    db_id = await database.create_tryon(avatar_id, model_id, f"/static/models/tryon_{tryon_uid}.glb")
+    return {"id": db_id, "filepath": f"/static/models/tryon_{tryon_uid}.glb"}
 
 
 @app.delete("/api/models/{model_id}")

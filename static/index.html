@@ -589,8 +589,60 @@
                 <div class="status-text" id="status-text">Uploading image...</div>
             </div>
         </section>
+        <section class="upload-section" id="vto-section">
+            <h2 style="font-size: 1.5rem; margin-bottom: 1.5rem;">🧍 Virtual Try-On Studio</h2>
+            
+            <!-- Create Avatar Form -->
+            <div style="background: rgba(255,255,255,0.03); padding: 1.5rem; border-radius: var(--rs); border: 1px solid var(--border); margin-bottom: 1.5rem;">
+                <h3 style="font-size: 1.1rem; margin-bottom: 1rem;">1. Create your 3D Body</h3>
+                <p style="font-size: 0.85rem; color: var(--text2); margin-bottom: 1rem;">Upload a photo of yourself. We will generate a realistic 3D model and scale it to your measurements.</p>
+                <div class="form-row" style="margin-top: 0; align-items: end;">
+                    <div class="form-group">
+                        <label>Your Photo</label>
+                        <input type="file" id="avatar-image" accept="image/jpeg,image/png,image/webp" style="padding: 0.5rem; cursor: pointer;">
+                    </div>
+                    <div class="form-group">
+                        <label>Height (cm)</label>
+                        <input type="number" id="avatar-height" placeholder="e.g. 175" value="175">
+                    </div>
+                    <div class="form-group">
+                        <label>Weight (kg)</label>
+                        <input type="number" id="avatar-weight" placeholder="e.g. 70" value="70">
+                    </div>
+                    <button class="btn-gen" onclick="createAvatar()" id="btn-avatar">🧍 Generate Body</button>
+                </div>
+            </div>
+
+            <!-- Merge Form -->
+            <div style="background: rgba(255,255,255,0.03); padding: 1.5rem; border-radius: var(--rs); border: 1px solid var(--border); margin-bottom: 1.5rem;">
+                <h3 style="font-size: 1.1rem; margin-bottom: 1rem;">2. Fit Shirt to Body</h3>
+                <div class="form-row" style="margin-top: 0; align-items: end;">
+                    <div class="form-group">
+                        <label>Select Body</label>
+                        <select id="select-avatar" style="width: 100%; padding: .75rem; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--rs); color: var(--text);">
+                            <option value="">No avatars available</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Select Shirt</label>
+                        <select id="select-shirt" style="width: 100%; padding: .75rem; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--rs); color: var(--text);">
+                            <option value="">No shirts available</option>
+                        </select>
+                    </div>
+                    <button class="btn-gen" onclick="createTryon()" id="btn-tryon">🪄 Try it On</button>
+                </div>
+            </div>
+        </section>
+
         <section class="models-section">
-            <h2>🗂 Your Models <span class="model-count" id="model-count">0</span></h2>
+            <h2>✨ Virtual Try-Ons <span class="model-count" id="tryon-count">0</span></h2>
+            <div class="models-grid" id="tryons-grid" style="margin-bottom: 3rem;">
+                <div class="empty">
+                    <p>No Try-Ons yet. Create an avatar and pick a shirt to merge!</p>
+                </div>
+            </div>
+
+            <h2>🗂 Your 3D Shirts <span class="model-count" id="model-count">0</span></h2>
             <div class="models-grid" id="models-grid">
                 <div class="empty" id="empty-state">
                     <div class="empty-icon">🧊</div>
@@ -714,6 +766,156 @@
             const c = document.getElementById('toast-box'), t = document.createElement('div');
             t.className = `toast toast-${type}`; t.textContent = msg; c.appendChild(t);
             setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300) }, 4000);
+        }
+        let avatarPolls = {};
+        
+        async function createAvatar() {
+            const h = document.getElementById('avatar-height').value;
+            const w = document.getElementById('avatar-weight').value;
+            const imgInput = document.getElementById('avatar-image');
+            const file = imgInput.files[0];
+            
+            const btn = document.getElementById('btn-avatar');
+            btn.disabled = true; btn.textContent = 'Generating...';
+            try {
+                const fd = new FormData();
+                if (h) fd.append('height', h);
+                if (w) fd.append('weight', w);
+                if (file) fd.append('image', file);
+                
+                const res = await fetch('/api/avatar', { method: 'POST', body: fd });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail || 'Avatar generation failed');
+                
+                if (data.status === 'processing') {
+                    toast('Realistic Avatar generation started (~1-3 mins)!', 'info');
+                    pollAvatar(data.id);
+                } else {
+                    toast('Procedural Avatar generated successfully!', 'success');
+                }
+                imgInput.value = '';
+                await loadAvatars();
+            } catch (e) { toast(e.message, 'error'); }
+            finally { btn.disabled = false; btn.textContent = '🧍 Generate Body'; }
+        }
+
+        function pollAvatar(id) {
+            if (avatarPolls[id]) return;
+            avatarPolls[id] = setInterval(async () => {
+                try {
+                    const res = await fetch(`/api/avatars`);
+                    const data = await res.json();
+                    const avatar = data.avatars.find(a => a.id === id);
+                    if (!avatar) return;
+                    
+                    if (avatar.status === 'ready') {
+                        clearInterval(avatarPolls[id]); delete avatarPolls[id];
+                        toast(`"${avatar.name}" is ready! 🎉`, 'success');
+                        loadAvatars();
+                    } else if (avatar.status && avatar.status.startsWith('error')) {
+                        clearInterval(avatarPolls[id]); delete avatarPolls[id];
+                        toast(`Avatar Error: ${avatar.status}`, 'error');
+                        loadAvatars();
+                    }
+                } catch (e) {}
+            }, 3000);
+        }
+
+        async function loadAvatars() {
+            try {
+                const res = await fetch('/api/avatars');
+                const data = await res.json();
+                const select = document.getElementById('select-avatar');
+                
+                // Keep polling active ones
+                data.avatars.forEach(a => {
+                    if (a.status === 'processing' || a.status === 'generating') pollAvatar(a.id);
+                });
+                
+                const readyAvatars = data.avatars.filter(a => a.status === 'ready');
+                if (!readyAvatars.length) {
+                    select.innerHTML = '<option value="">No ready avatars available</option>';
+                    return;
+                }
+                select.innerHTML = readyAvatars.map(a => `<option value="${a.id}">${a.name}</option>`).join('');
+            } catch (e) { console.error(e) }
+        }
+        async function createTryon() {
+            const aId = document.getElementById('select-avatar').value;
+            const mId = document.getElementById('select-shirt').value;
+            if (!aId || !mId) { toast('Please select both a body and a shirt', 'error'); return; }
+            
+            const btn = document.getElementById('btn-tryon');
+            btn.disabled = true; btn.textContent = 'Merging...';
+            try {
+                const fd = new FormData();
+                fd.append('avatar_id', aId);
+                fd.append('model_id', mId);
+                const res = await fetch('/api/tryon', { method: 'POST', body: fd });
+                if (!res.ok) throw new Error('Virtual try-on failed');
+                toast('Virtual Try-On successful!', 'success');
+                await loadTryons();
+            } catch (e) { toast(e.message, 'error'); }
+            finally { btn.disabled = false; btn.textContent = '🪄 Try it On'; }
+        }
+
+        async function loadAvatars() {
+            try {
+                const res = await fetch('/api/avatars');
+                const data = await res.json();
+                const select = document.getElementById('select-avatar');
+                if (!data.avatars.length) {
+                    select.innerHTML = '<option value="">No avatars available</option>';
+                    return;
+                }
+                select.innerHTML = data.avatars.map(a => `<option value="${a.id}">${a.name}</option>`).join('');
+            } catch (e) { console.error(e) }
+        }
+
+        async function loadTryons() {
+            try {
+                const res = await fetch('/api/tryons');
+                const data = await res.json();
+                const grid = document.getElementById('tryons-grid');
+                document.getElementById('tryon-count').textContent = data.tryons.length;
+                if (!data.tryons.length) {
+                    grid.innerHTML = '<div class="empty"><p>No Try-Ons yet.</p></div>';
+                    return;
+                }
+                grid.innerHTML = data.tryons.map((t, i) => `
+                    <div class="model-card" style="animation-delay:${i * 0.1}s">
+                        <div class="mv-container">
+                            <model-viewer src="${t.filepath}" auto-rotate camera-controls shadow-intensity="1" environment-image="neutral"></model-viewer>
+                        </div>
+                        <div class="model-info">
+                            <div class="model-name">${t.avatar_name} + ${t.model_name}</div>
+                            <div class="model-actions">
+                                <a class="btn-act" href="${t.filepath}" download>⬇ Download</a>
+                            </div>
+                        </div>
+                    </div>`).join('');
+            } catch (e) { console.error(e) }
+        }
+
+        // Initialize new sections
+        loadAvatars();
+        loadTryons();
+
+        // Overwrite loadModels to also update the shirt dropdown
+        const originalLoadModels = loadModels;
+        loadModels = async function() {
+            await originalLoadModels();
+            try {
+                const res = await fetch('/api/models');
+                const data = await res.json();
+                const select = document.getElementById('select-shirt');
+                const readyModels = (data.models || []).filter(m => m.status === 'ready');
+                if (!readyModels.length) {
+                    select.innerHTML = '<option value="">No shirts available</option>';
+                    return;
+                }
+                select.innerHTML = readyModels.map(m => `<option value="${m.id}">${m.name}</option>`).join('');
+            } catch (e) {}
         }
         loadModels();
     </script>

@@ -5,3 +5,4 @@ uploads/
 static/models/
 meshes.db
 .venv/
+node_modules/

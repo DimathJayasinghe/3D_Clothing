@@ -41,10 +41,11 @@ class TripoClient:
         logger.info(f"Upload successful, token: {token[:20]}...")
         return token
 
-    async def create_task(self, image_token):
+    async def create_task(self, image_token, **kwargs):
         """Create an image-to-model generation task, return task_id."""
         logger.info("Creating image_to_model task...")
         payload = {"type": "image_to_model", "file": {"type": "jpg", "file_token": image_token}}
+        payload.update(kwargs)
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(
                 f"{BASE_URL}/task",
