@@ -1,0 +1,21 @@
+diff --git a/__pycache__/main.cpython-314.pyc b/__pycache__/main.cpython-314.pyc
+index f7a6dc7..068ef96 100644
+Binary files a/__pycache__/main.cpython-314.pyc and b/__pycache__/main.cpython-314.pyc differ
+diff --git a/package-lock.json b/package-lock.json
+index 78ca374..d54f67c 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,9 +1,13 @@
+ {
+   "name": "3dmesh",
++  "version": "1.0.0",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
++      "name": "3dmesh",
++      "version": "1.0.0",
++      "license": "ISC",
+       "dependencies": {
+         "@gltf-transform/core": "^4.4.0",
+         "@gltf-transform/functions": "^4.4.0"
